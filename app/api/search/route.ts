@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getCheapestFare } from '@/lib/flights'
+import { getCheapestFare, isPinnedMiss } from '@/lib/flights'
 import { getCheapestMilesPrice } from '@/lib/miles'
 import { createSupabaseRouteClient } from '@/lib/supabase/server'
 import { SEARCH_MAX_DAYS } from '@/lib/config'
@@ -83,7 +83,8 @@ export async function POST(req: NextRequest) {
           }),
         ])
 
-        const cashVal = cash.status === 'fulfilled' ? cash.value : null
+        // Never pinned here, so never a PinnedMiss — narrowed for the type.
+        const cashVal = cash.status === 'fulfilled' && !isPinnedMiss(cash.value) ? cash.value : null
         const milesVal = miles.status === 'fulfilled' ? miles.value : null
 
         return {

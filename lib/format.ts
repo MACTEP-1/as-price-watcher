@@ -76,13 +76,18 @@ export function changeColor(pct: number | null): string {
  * of 2026-09-15, not two; a bare ternary here was the original mobile bug
  * this whole feature grew out of fixing).
  */
-export function alertIcon(type: 'drop_10pct' | 'new_low' | 'cumulative_drop'): string {
+export function alertIcon(type: 'drop_10pct' | 'new_low' | 'cumulative_drop' | 'schedule_change'): string {
   if (type === 'new_low') return '🏆'
+  if (type === 'schedule_change') return '⚠️'
   return '📉'
 }
 
-export function alertLabel(type: 'drop_10pct' | 'new_low' | 'cumulative_drop'): string {
+export function alertLabel(type: 'drop_10pct' | 'new_low' | 'cumulative_drop' | 'schedule_change'): string {
   switch (type) {
+    case 'schedule_change':
+      // Migration 014 / lib/schedule.ts: a pinned flight was cancelled,
+      // its connection broke, or it moved by an hour or more.
+      return 'Schedule change'
     case 'new_low':
       return 'New all-time low'
     case 'cumulative_drop':
@@ -155,6 +160,18 @@ export function formatItineraryLine(check: {
 }
 
 /**
+ * The second line of an alert in a watch's alert history. Price alerts show
+ * the prices; a schedule change shows what changed (alerts.details).
+ */
+export function alertMeta(
+  a: { alert_type: string; triggered_at: string; cash_price: number | null; miles_price: number | null; details?: { summary?: string } | null },
+  when: string = new Date(a.triggered_at).toLocaleString()
+): string {
+  if (a.alert_type === 'schedule_change') return `${when} · ${a.details?.summary ?? 'Your pinned flights changed'}`
+  return `${when} · Cash: ${formatCash(a.cash_price)} · Miles: ${formatMiles(a.miles_price)}`
+}
+
+/**
  * Why the cash price is blank, when the latest real check found no fare —
  * otherwise the card just says "Not enough data yet", which reads as
  * "wait a day" when the actual answer may be "this flight isn't listed".
@@ -163,10 +180,13 @@ export function formatItineraryLine(check: {
  * getPinnedFare). Null when there's a price, or nothing has been checked.
  */
 export function formatMissingFare(
-  check: { cash_price: number | null; source?: string | null } | null | undefined,
+  check: { cash_price: number | null; source?: string | null; cash_status?: string | null } | null | undefined,
   watch: { outbound_flights?: string[] | null; return_flights?: string[] | null }
 ): string | null {
   if (!check || check.cash_price != null || check.source === 'google_history') return null
+  // Migration 014: a failed search is not "not found" — it says nothing
+  // about the flights, and the next daily check retries.
+  if (check.cash_status === 'error') return 'Price check failed at the last check — it retries tomorrow'
   if (watch.outbound_flights?.length) {
     const back = watch.return_flights?.length ? ` / ${formatFlightList(watch.return_flights)}` : ''
     return `${formatFlightList(watch.outbound_flights)}${back} not found on Google Flights at the last check`

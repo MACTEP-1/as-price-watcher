@@ -23,7 +23,8 @@ import { createSupabaseServiceClient } from '@/lib/supabase/server'
 import { getCheapestFare } from '@/lib/flights'
 import { getCheapestMilesPrice } from '@/lib/miles'
 import { evaluateAlerts } from '@/lib/alerts'
-import { sendAlertEmail, sendCronFailureEmail } from '@/lib/email'
+import { sendAlertEmail, sendCronFailureEmail, sendScheduleEmail } from '@/lib/email'
+import { evaluateSchedule, type LastScheduleAlert } from '@/lib/schedule'
 import { mapWithConcurrency } from '@/lib/concurrency'
 import { priceCheckRow } from '@/lib/price-check-row'
 import { isDepartureDayOver } from '@/lib/departure'
@@ -270,7 +271,15 @@ async function runPriceCheck(): Promise<NextResponse> {
       // creation — the two inserts drifted apart once already.
       const { error: insertError } = await supabase
         .from('price_checks')
-        .insert(priceCheckRow(itineraryId, cash, miles))
+        .insert(priceCheckRow(itineraryId, cash, miles, { cashFailed: cashResult.status === 'rejected' }))
+
+      // A failed cash search is an operator problem (quota, timeout, API
+      // change), reported in the run's failure email below — never shown to
+      // the user as "not listed" (migration 014, cash_status 'error').
+      const cashError =
+        cashResult.status === 'rejected'
+          ? String(cashResult.reason instanceof Error ? cashResult.reason.message : cashResult.reason).slice(0, 300)
+          : null
 
       if (insertError) {
         console.error(`[cron] Insert error for itinerary ${itineraryId}:`, insertError)
@@ -299,6 +308,7 @@ async function runPriceCheck(): Promise<NextResponse> {
           itineraryId,
           status: 'stored, no alert',
           watchers: watchers.length,
+          ...(cashError ? { cashError } : {}),
         }
       }
 
@@ -307,8 +317,71 @@ async function runPriceCheck(): Promise<NextResponse> {
       let throttled = 0
       let fired = 0
       let firedType: string | null = null
+      let scheduleSent = 0
 
       for (const watcher of watchers) {
+        // ── Schedule change (pinned flights only, lib/schedule.ts) ─────
+        // Before the price logic on purpose: the price alert's 24h throttle
+        // below `continue`s, and must never swallow a cancellation notice.
+        // Its own dedupe is the watch's earlier schedule alerts.
+        if (itinerary.outbound_flights?.length) {
+          const { data: prior } = await supabase
+            .from('alerts')
+            .select('triggered_at, details')
+            .eq('watch_id', watcher.id)
+            .eq('alert_type', 'schedule_change')
+            .order('triggered_at', { ascending: false })
+            .limit(5)
+          const change = evaluateSchedule({
+            outboundFlights: itinerary.outbound_flights,
+            returnFlights: itinerary.return_flights ?? null,
+            departDate: itinerary.depart_date,
+            returnDate: itinerary.return_date,
+            history: history as PriceCheck[],
+            previousAlerts: ((prior ?? []) as LastScheduleAlert[]).filter((a) => a.details),
+          })
+          if (change) {
+            const { data: scheduleAlert } = await supabase
+              .from('alerts')
+              .insert({
+                watch_id: watcher.id,
+                user_id: watcher.user_id,
+                alert_type: 'schedule_change',
+                details: change,
+                email_sent: false,
+              })
+              .select()
+              .single()
+            if (scheduleAlert) {
+              const { data: u } = await supabase.auth.admin.getUserById(watcher.user_id)
+              const to = u?.user?.email
+              const ok = to
+                ? await sendScheduleEmail({
+                    to,
+                    watch: {
+                      id: watcher.id,
+                      origin: itinerary.origin,
+                      destination: itinerary.destination,
+                      depart_date: itinerary.depart_date,
+                      return_date: itinerary.return_date,
+                      cabin_class: itinerary.cabin_class,
+                      max_stops: itinerary.max_stops,
+                      fare_scope: itinerary.fare_scope,
+                      outbound_flights: itinerary.outbound_flights ?? null,
+                      return_flights: itinerary.return_flights ?? null,
+                      exclude_basic: itinerary.exclude_basic ?? false,
+                    },
+                    details: change,
+                  })
+                : false
+              if (ok) {
+                await supabase.from('alerts').update({ email_sent: true }).eq('id', scheduleAlert.id)
+                scheduleSent++
+              }
+            }
+          }
+        }
+
         // One row answers two questions that are really the same fact —
         // "what did we last tell this person, and when" — so one query
         // covers both the 24h throttle AND the cumulative_drop anchor
@@ -317,6 +390,9 @@ async function runPriceCheck(): Promise<NextResponse> {
           .from('alerts')
           .select('triggered_at, cash_price, miles_price')
           .eq('watch_id', watcher.id)
+          // Price alerts only: a schedule alert has no price to anchor to,
+          // and must not throttle tomorrow's price alert.
+          .neq('alert_type', 'schedule_change')
           .order('triggered_at', { ascending: false })
           .limit(1)
           .maybeSingle()
@@ -398,6 +474,8 @@ async function runPriceCheck(): Promise<NextResponse> {
         type: firedType,
         sent,
         throttled,
+        ...(scheduleSent ? { scheduleSent } : {}),
+        ...(cashError ? { cashError } : {}),
       }
     } catch (err) {
       console.error(`[cron] Unexpected error for itinerary ${itineraryId}:`, err)
@@ -442,11 +520,14 @@ async function runPriceCheck(): Promise<NextResponse> {
   // success, and nobody ever reads the response body. Without this they are
   // completely silent. Reported, but still a 200 — the run genuinely did
   // its job for the other routes, and claiming total failure would be wrong.
-  const failed = settled.filter((r) => r.status === 'error')
+  // A failed CASH search counts too (migration 014): the row is stored with
+  // cash_status 'error', but silently — a quota or API problem would
+  // otherwise only ever show up as blank prices.
+  const failed = settled.filter((r) => r.status === 'error' || r.cashError)
   if (failed.length > 0) {
     await sendCronFailureEmail({
       stage: `partial (${failed.length}/${settled.length} itineraries)`,
-      message: `${failed.length} of ${settled.length} itineraries failed to check. The run itself completed.`,
+      message: `${failed.length} of ${settled.length} itineraries failed to check (or their cash search failed). The run itself completed.`,
       detail: JSON.stringify(failed, null, 2),
     })
   }

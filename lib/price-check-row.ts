@@ -1,4 +1,5 @@
-import type { CashFareResult } from './flights/types'
+import type { CashFareResult, PinnedMiss } from './flights/types'
+import { isPinnedMiss } from './flights/types'
 import type { MilesFareResult } from './miles/types'
 
 /**
@@ -17,9 +18,12 @@ import type { MilesFareResult } from './miles/types'
  */
 export function priceCheckRow(
   itineraryId: string,
-  cash: CashFareResult | null,
-  miles: MilesFareResult | null
+  cashOrMiss: CashFareResult | PinnedMiss | null,
+  miles: MilesFareResult | null,
+  opts: { cashFailed?: boolean } = {}
 ) {
+  const miss = isPinnedMiss(cashOrMiss) ? cashOrMiss : null
+  const cash = miss ? null : (cashOrMiss as CashFareResult | null)
   return {
     itinerary_id: itineraryId,
     cash_price: cash?.cashPrice ?? null,
@@ -36,6 +40,13 @@ export function priceCheckRow(
     legs: cash?.legs?.length ? cash.legs : null,
     // What the price was (migration 010). Null when there's no cash price.
     fare_scope: cash?.fareScope ?? null,
+    // Migration 014. 'error' = the search failed (cashFailed): never show
+    // that as "not listed" — 12/05–12/11 a broken pin and a failed search
+    // would have looked identical. 'not_listed' = it worked, no fare / the
+    // pinned flights weren't there (then `sightings` says where they were).
+    cash_status: cash ? 'ok' : opts.cashFailed ? 'error' : 'not_listed',
+    sightings: miss ? miss.sightings : null,
+    return_legs: cash?.returnLegs?.length ? cash.returnLegs : null,
   }
 }
 
@@ -80,6 +91,7 @@ export function googleHistoryRows(
       competitor_airline: null,
       legs: null,
       fare_scope: 'alaska_only' as const,
+      cash_status: 'ok' as const,
       source: 'google_history' as const,
     }))
 }

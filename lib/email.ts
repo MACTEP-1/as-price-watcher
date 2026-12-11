@@ -4,8 +4,8 @@
  */
 
 import { Resend } from 'resend'
-import type { CabinClass } from '@/types'
-import { formatWatchLimits, milesScope } from './format'
+import type { CabinClass, ScheduleChangeDetails } from '@/types'
+import { formatWatchLimits, milesScope, watchFormParams } from './format'
 
 /**
  * The email only needs the journey, not the subscription. Since route and
@@ -293,6 +293,126 @@ export async function sendCronFailureEmail(params: {
   } catch (err) {
     // Swallowed deliberately — see constraint 2 above.
     console.error('[cron] Failure report threw:', err)
+    return false
+  }
+}
+
+/**
+ * Schedule change on a pinned watch (migration 014, lib/schedule.ts):
+ * cancelled / renumbered, connection broken, or retimed by an hour or more.
+ * Same look as the price alert; the main button opens "Change…" for this
+ * watch, since re-pinning (or unpinning) is almost always the next step.
+ */
+export interface ScheduleEmailWatch extends AlertEmailWatch {
+  fare_scope?: string | null
+}
+
+const escHtml = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+export function scheduleEmailSubject(watch: AlertEmailWatch, details: ScheduleChangeDetails): string {
+  const route = `${watch.origin} → ${watch.destination}`
+  return details.kind === 'retimed'
+    ? `🕒 Schedule change: ${route} on ${watch.depart_date}`
+    : `⚠️ Your flights changed: ${route} on ${watch.depart_date}`
+}
+
+export function buildScheduleEmailHtml(params: {
+  watch: ScheduleEmailWatch
+  details: ScheduleChangeDetails
+}): string {
+  const { watch, details } = params
+  const route = `${watch.origin} → ${watch.destination}`
+  const watchUrl = `${APP_URL}/watches/${watch.id}`
+  const changeUrl = `${APP_URL}/watches/new?${new URLSearchParams(
+    watchFormParams({
+      id: watch.id,
+      origin: watch.origin,
+      destination: watch.destination,
+      depart_date: watch.depart_date,
+      return_date: watch.return_date,
+      cabin_class: watch.cabin_class,
+      max_stops: watch.max_stops ?? null,
+      fare_scope: watch.fare_scope ?? null,
+      outbound_flights: watch.outbound_flights,
+      return_flights: watch.return_flights,
+      exclude_basic: watch.exclude_basic,
+    })
+  )}`
+  const intro =
+    details.kind === 'retimed'
+      ? 'One of the flights you pinned has moved by an hour or more.'
+      : `The flights you pinned haven\'t been listed on Google Flights for two checks in a row, so this watch can\'t price them.`
+  const lines = details.lines
+    .map((l) => `<li style="margin:0 0 6px;">${escHtml(l)}</li>`)
+    .join('')
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="padding:40px 20px;">
+    <tr><td align="center">
+      <table width="560" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.1);">
+        <tr>
+          <td style="background:#0f172a;padding:24px 32px;">
+            <span style="color:#38bdf8;font-size:13px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;">Fare Alerts</span>
+            <h1 style="margin:8px 0 0;color:#fff;font-size:20px;line-height:1.3;">${escHtml(details.summary)}</h1>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#fffbeb;padding:20px 32px;border-bottom:1px solid #fde68a;">
+            <span style="font-size:22px;font-weight:700;color:#92400e;">${escHtml(route)}</span>
+            <span style="margin-left:12px;color:#78716c;font-size:14px;">${escHtml(tripDetailLine(watch))}</span>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 32px 8px;color:#334155;font-size:15px;line-height:1.5;">
+            <p style="margin:0 0 12px;">${intro}</p>
+            <ul style="margin:0;padding-left:20px;">${lines}</ul>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:16px 32px 32px;">
+            <a href="${changeUrl}" style="display:inline-block;background:#0ea5e9;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:600;font-size:15px;">Change this watch →</a>
+            <a href="${watchUrl}" style="display:inline-block;margin-left:12px;color:#0369a1;font-size:14px;text-decoration:none;">View watch</a>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:16px 32px;background:#f9fafb;border-top:1px solid #e5e7eb;">
+            <p style="margin:0;font-size:12px;color:#9ca3af;">
+              Google Flights doesn&apos;t say why a flight disappears; airlines usually announce schedule changes to booked passengers first.<br>
+              Fare Alerts is not affiliated with Alaska Airlines.
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`
+}
+
+export async function sendScheduleEmail(params: {
+  to: string
+  watch: ScheduleEmailWatch
+  details: ScheduleChangeDetails
+}): Promise<boolean> {
+  try {
+    const resend = new Resend(process.env.RESEND_API_KEY)
+    const { error } = await resend.emails.send({
+      from: FROM_EMAIL,
+      to: params.to,
+      subject: scheduleEmailSubject(params.watch, params.details),
+      html: buildScheduleEmailHtml(params),
+    })
+    if (error) {
+      console.error('[email] Resend error (schedule):', error)
+      return false
+    }
+    return true
+  } catch (err) {
+    console.error('[email] Unexpected error (schedule):', err)
     return false
   }
 }

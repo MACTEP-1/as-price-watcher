@@ -204,7 +204,16 @@ create table if not exists price_checks (
   -- (cash only). See lib/price-check-row.ts googleHistoryRows.
   source                text not null default 'check'
                   constraint price_checks_source_check
-                  check (source in ('check', 'google_history'))
+                  check (source in ('check', 'google_history')),
+  -- Migration 014: 'ok' | 'not_listed' (search worked, no fare / pinned
+  -- flights absent) | 'error' (search failed). Null on older rows.
+  cash_status           text
+                  constraint price_checks_cash_status_check
+                  check (cash_status is null or cash_status in ('ok', 'not_listed', 'error')),
+  -- Migration 014: pinned flights not listed → where each one did appear.
+  sightings             jsonb,
+  -- Migration 014: a pinned return's legs, with times.
+  return_legs           jsonb
 );
 
 alter table price_checks enable row level security;
@@ -234,7 +243,9 @@ create table if not exists alerts (
   watch_id         uuid not null references watches(id) on delete cascade,
   user_id          uuid not null references auth.users(id) on delete cascade,
   triggered_at     timestamptz not null default now(),
-  alert_type       text not null check (alert_type in ('drop_10pct','new_low','cumulative_drop')),
+  alert_type       text not null
+                     constraint alerts_alert_type_check
+                     check (alert_type in ('drop_10pct','new_low','cumulative_drop','schedule_change')),
   cash_price       numeric(10,2),
   miles_price      integer,
   prev_cash_price  numeric(10,2),
@@ -244,7 +255,9 @@ create table if not exists alerts (
   -- 7-day average / previous low / last-reported price. Migration 009.
   -- prev_* above is just the previous check and can mislead.
   baseline_cash_price  numeric(10,2),
-  baseline_miles_price numeric(12,2)
+  baseline_miles_price numeric(12,2),
+  -- What changed, on a 'schedule_change' alert (migration 014, lib/schedule.ts).
+  details          jsonb
 );
 
 alter table alerts enable row level security;

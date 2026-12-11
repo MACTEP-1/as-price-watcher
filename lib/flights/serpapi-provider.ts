@@ -18,7 +18,8 @@
  * itineraries at once. Creating a watch spends the same once more.
  */
 
-import type { FlightPriceProvider, FlightSearchParams, CashFareResult } from './types'
+import type { FlightPriceProvider, FlightSearchParams, CashFareResult, PinnedMiss } from './types'
+import type { FlightLeg, FlightSighting } from '@/types'
 import { pinnedFareScope } from '../format'
 
 const SERPAPI_URL = 'https://serpapi.com/search'
@@ -120,7 +121,7 @@ function compareItineraries(a: SerpItinerary, b: SerpItinerary): number {
 }
 
 export class SerpApiFlightProvider implements FlightPriceProvider {
-  async getCheapestFare(params: FlightSearchParams): Promise<CashFareResult | null> {
+  async getCheapestFare(params: FlightSearchParams): Promise<CashFareResult | PinnedMiss | null> {
     if (params.outboundFlights?.length) return this.getPinnedFare(params)
 
     if (params.fareScope !== 'alaska_only') {
@@ -194,27 +195,33 @@ export class SerpApiFlightProvider implements FlightPriceProvider {
    * for all-Alaska watches. No priceHistory: Google's history for an
    * unfiltered search is any airline's cheapest fare, not this flight.
    */
-  private async getPinnedFare(params: FlightSearchParams): Promise<CashFareResult | null> {
+  private async getPinnedFare(params: FlightSearchParams): Promise<CashFareResult | PinnedMiss | null> {
     const outPin = params.outboundFlights!
     const retPin = params.returnDate && params.returnFlights?.length ? params.returnFlights : null
     const { itineraries: all } = await this.search({ ...params, maxStops: null })
 
+    // Not listed is not a failure (a failed search throws): say where each
+    // pinned flight DID appear that day, so lib/schedule.ts can tell a
+    // cancelled flight from a broken connection (both seen 12/05, when
+    // Alaska's March schedule changed under SEA→LAS and LAS→PAE).
     const outbound = all.find((it) => sameFlights(it, outPin))
-    if (!outbound) return null
+    if (!outbound) return { notListed: true, direction: 'outbound', sightings: sightingsOf(all, outPin) }
 
     let priced: SerpItinerary = outbound
+    let returnLegs: FlightLeg[] | undefined
     if (retPin) {
-      if (!outbound.departure_token) return null
+      if (!outbound.departure_token) return { notListed: true, direction: 'return', sightings: retPin.map(missing) }
       const { itineraries: returns } = await this.search(
         { ...params, maxStops: null },
         undefined,
         outbound.departure_token
       )
       const ret = returns.find((it) => sameFlights(it, retPin))
-      if (!ret) return null
+      if (!ret) return { notListed: true, direction: 'return', sightings: sightingsOf(returns, retPin) }
       // The return listing's price is the whole round trip for this pair;
       // the legs/duration we keep describing the OUTBOUND, as everywhere.
       priced = { ...outbound, price: ret.price }
+      returnLegs = (ret.flights ?? []).map(legOf)
     }
 
     // 'alaska_only' only when every pinned flight is Alaska and nothing is
@@ -237,7 +244,8 @@ export class SerpApiFlightProvider implements FlightPriceProvider {
       )
       .sort(compareItineraries)[0]
 
-    return toResult(priced, rival ?? null, scope)
+    const result = toResult(priced, rival ?? null, scope)
+    return returnLegs ? { ...result, returnLegs } : result
   }
 
   /**
@@ -441,10 +449,47 @@ function toResult(
     // All legs, not just the first: on ZRH->SEA the tracked "Alaska
     // itinerary" started with Icelandair/LOT and only a later leg was AS,
     // so the first flight number alone misdescribed it (migration 005).
-    legs: legs.map((leg) => ({
-      flight: leg.flight_number?.replace(/\s+/g, '') ?? null,
-      from: leg.departure_airport?.id ?? null,
-      to: leg.arrival_airport?.id ?? null,
-    })),
+    legs: legs.map(legOf),
   }
+}
+
+/**
+ * One stored leg. Times ("2027-03-15 13:59", local, as Google lists them)
+ * are kept only when present, so rows and test fixtures without them keep
+ * their old shape; lib/schedule.ts compares them day to day.
+ */
+function legOf(leg: SerpFlightLeg): FlightLeg {
+  const out: FlightLeg = {
+    flight: leg.flight_number?.replace(/\s+/g, '') ?? null,
+    from: leg.departure_airport?.id ?? null,
+    to: leg.arrival_airport?.id ?? null,
+  }
+  if (leg.departure_airport?.time) out.dep = leg.departure_airport.time
+  if (leg.arrival_airport?.time) out.arr = leg.arrival_airport.time
+  return out
+}
+
+function missing(flight: string): FlightSighting {
+  return { flight: flight.toUpperCase(), from: null, to: null, dep: null, arr: null }
+}
+
+/** For each pinned flight, the first leg anywhere in these results that flies it. */
+function sightingsOf(itineraries: SerpItinerary[], pin: string[]): FlightSighting[] {
+  return pin.map((flight) => {
+    const f = flight.toUpperCase()
+    for (const it of itineraries) {
+      for (const leg of it.flights ?? []) {
+        if ((leg.flight_number ?? '').replace(/\s+/g, '').toUpperCase() === f) {
+          return {
+            flight: f,
+            from: leg.departure_airport?.id ?? null,
+            to: leg.arrival_airport?.id ?? null,
+            dep: leg.departure_airport?.time ?? null,
+            arr: leg.arrival_airport?.time ?? null,
+          }
+        }
+      }
+    }
+    return missing(f)
+  })
 }

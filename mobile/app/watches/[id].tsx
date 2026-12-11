@@ -31,6 +31,7 @@ import {
   changeColor,
   alertIcon,
   alertLabel,
+  alertMeta,
 } from '../../../lib/format'
 import { googleFlightsUrl } from '../../../lib/booking'
 import SeatsAeroCredit from '../../components/SeatsAeroCredit'
@@ -283,10 +284,7 @@ export default function WatchDetailScreen() {
                 <Text style={styles.alertIcon}>{alertIcon(a.alert_type)}</Text>
                 <View style={styles.alertBody}>
                   <Text style={styles.alertLabel}>{alertLabel(a.alert_type)}</Text>
-                  <Text style={styles.alertMeta}>
-                    {new Date(a.triggered_at).toLocaleString()} · Cash:{' '}
-                    {formatCash(a.cash_price)} · Miles: {formatMiles(a.miles_price)}
-                  </Text>
+                  <Text style={styles.alertMeta}>{alertMeta(a)}</Text>
                 </View>
               </View>
             ))}

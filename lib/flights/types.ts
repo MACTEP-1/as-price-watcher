@@ -1,4 +1,4 @@
-import type { CabinClass, FlightLeg, ItineraryFareScope, PriceFareScope } from '@/types'
+import type { CabinClass, FlightLeg, FlightSighting, ItineraryFareScope, PriceFareScope } from '@/types'
 
 export interface FlightSearchParams {
   origin: string
@@ -56,6 +56,27 @@ export interface CashFareResult {
    * which leg is actually Alaska on a multi-carrier routing.
    */
   legs: FlightLeg[]
+  /**
+   * Pinned round trips only: the pinned RETURN's legs, with times — the
+   * outbound `legs` above don't cover it (migration 014).
+   */
+  returnLegs?: FlightLeg[]
+}
+
+/**
+ * A pinned watch whose flights weren't in that day's results — the search
+ * itself worked (a failed search throws instead). Not a price: it says
+ * where each pinned flight DID appear, so a cancellation, a broken
+ * connection and a sell-out can be told apart (lib/schedule.ts).
+ */
+export interface PinnedMiss {
+  notListed: true
+  direction: 'outbound' | 'return'
+  sightings: FlightSighting[]
+}
+
+export function isPinnedMiss(r: CashFareResult | PinnedMiss | null | undefined): r is PinnedMiss {
+  return !!r && (r as PinnedMiss).notListed === true
 }
 
 /**
@@ -63,5 +84,5 @@ export interface CashFareResult {
  * To swap providers: change the import in lib/flights/index.ts only.
  */
 export interface FlightPriceProvider {
-  getCheapestFare(params: FlightSearchParams): Promise<CashFareResult | null>
+  getCheapestFare(params: FlightSearchParams): Promise<CashFareResult | PinnedMiss | null>
 }

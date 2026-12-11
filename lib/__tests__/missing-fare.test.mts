@@ -35,6 +35,7 @@ check('unpinned, not found', formatMissingFare(empty, { outbound_flights: null }
 check('price present → nothing', formatMissingFare({ ...empty, cash_price: 224 }, pinned), null)
 check('price 0 is still a price', formatMissingFare({ ...empty, cash_price: 0 }, pinned), null)
 check('no check yet → nothing', formatMissingFare(null, pinned), null)
+check('failed search (migration 014) → says so, not "not found"', formatMissingFare({ ...empty, cash_status: 'error' }, pinned), 'Price check failed at the last check — it retries tomorrow')
 check('Google history seed is not a failed check', formatMissingFare({ ...empty, source: 'google_history' }, pinned), null)
 
 console.log(failures === 0 ? '\nall passed' : `\n${failures} FAILED`)

@@ -108,6 +108,9 @@ check('outbound + return pinned: the exact pair\'s round-trip price, two searche
   [sum(await p.getCheapestFare({ ...base, outboundFlights: ['AS326'], returnFlights: ['AS325'] })), requests.map((r) => r.token)],
   [{ cash: 932, scope: 'alaska_only', flight: 'AS326', rival: 'Delta' }, [null, 'tok-326']])
 
+check('pinned return not on sale → no price; the miss is about the return',
+  (await p.getCheapestFare({ ...base, outboundFlights: ['AS326'], returnFlights: ['AS999'] }) as any)?.direction, 'return')
+
 requests = []
 await p.getCheapestFare({ ...base, outboundFlights: ['AS326'], maxStops: 0, fareScope: 'alaska_only' })
 check('pinned: stop limit and Airlines filter not sent — the flights decide; hidden flights asked for', requests, [{ token: null, stops: null, airlines: null, hidden: 'true' }])
@@ -129,9 +132,16 @@ check('connection pinned in order; a one-stop rival is fair game',
 })
 check('pinned nonstop, only a one-stop fare is cheaper → no rival (the SFO→PVR case)',
   sum(await p.getCheapestFare({ ...base, outboundFlights: ['AS679'] }))?.rival, null)
-check('connection in the wrong order is not a match', await p.getCheapestFare({ ...base, outboundFlights: ['AS625', 'AS623'] }), null)
-check('pinned outbound not on sale → no price, not a substitute', await p.getCheapestFare({ ...base, outboundFlights: ['AS999'] }), null)
-check('pinned return not on sale → no price', await p.getCheapestFare({ ...base, outboundFlights: ['AS326'], returnFlights: ['AS999'] }), null)
+// Not listed → never a substitute price. Since migration 014 the provider
+// says so explicitly (notListed + where each pinned flight was seen), so
+// lib/schedule.ts can tell a cancellation from a broken connection.
+const miss = (r: any) => r && { notListed: r.notListed, direction: r.direction, seen: r.sightings.map((x: any) => [x.flight, x.from]) }
+check('connection in the wrong order is not a match',
+  miss(await p.getCheapestFare({ ...base, outboundFlights: ['AS625', 'AS623'] })),
+  { notListed: true, direction: 'outbound', seen: [['AS625', null], ['AS623', null]] })
+check('pinned outbound not on sale → no price, not a substitute',
+  miss(await p.getCheapestFare({ ...base, outboundFlights: ['AS999'] })),
+  { notListed: true, direction: 'outbound', seen: [['AS999', null]] })
 
 // The real case, 11/25: SEA→LAS 3/15, AS 96 + AS 2018 is only in Google's
 // "View more flights" list. Without show_hidden the pin is never found.

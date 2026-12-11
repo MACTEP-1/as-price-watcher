@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createSupabaseRouteClient, createSupabaseServiceClient } from '@/lib/supabase/server'
 import { getWatchesWithPrices } from '@/lib/watches'
-import { getCheapestFare } from '@/lib/flights'
+import { getCheapestFare, isPinnedMiss } from '@/lib/flights'
 import { getCheapestMilesPrice } from '@/lib/miles'
 import { priceCheckRow, googleHistoryRows } from '@/lib/price-check-row'
 import { normaliseFlightList, pinnedFareScope } from '@/lib/format'
@@ -293,7 +293,7 @@ export async function POST(req: NextRequest) {
       // columns added in 56818d0 — every new watch's first check lacked them.
       const { error: checkInsertError } = await serviceClient
         .from('price_checks')
-        .insert(priceCheckRow(itineraryId, cash, miles))
+        .insert(priceCheckRow(itineraryId, cash, miles, { cashFailed: cashResult.status === 'rejected' }))
 
       if (checkInsertError) {
         console.error('[watches] immediate price check insert failed:', checkInsertError)
@@ -302,7 +302,7 @@ export async function POST(req: NextRequest) {
       // Head start from Google's price history — all-Alaska results only
       // (see googleHistoryRows). Costs no extra search: it came back with
       // the check above. A failure here only loses the head start.
-      const seed = googleHistoryRows(itineraryId, cash?.priceHistory)
+      const seed = googleHistoryRows(itineraryId, isPinnedMiss(cash) ? undefined : cash?.priceHistory)
       if (!checkInsertError && seed.length > 0) {
         const { error: seedError } = await serviceClient.from('price_checks').insert(seed)
         if (seedError) console.error('[watches] price history seed insert failed:', seedError)

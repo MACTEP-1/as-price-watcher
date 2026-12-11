@@ -18,6 +18,7 @@ export {
   changeColor,
   alertIcon,
   alertLabel,
+  alertMeta,
   formatItineraryLine,
   formatCompetitorLine,
   formatReturnNote,

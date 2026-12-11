@@ -27,5 +27,6 @@ import { SerpApiFlightProvider } from './serpapi-provider'
 const provider = new SerpApiFlightProvider()
 // const provider = new DuffelFlightProvider()
 
-export type { CashFareResult, FlightSearchParams } from './types'
+export type { CashFareResult, FlightSearchParams, PinnedMiss } from './types'
+export { isPinnedMiss } from './types'
 export const getCheapestFare = provider.getCheapestFare.bind(provider)

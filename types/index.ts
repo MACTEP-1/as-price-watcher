@@ -74,7 +74,48 @@ export interface FlightLeg {
   flight: string | null
   from: string | null
   to: string | null
+  // Local departure / arrival time as Google lists it, "2027-03-15 13:59"
+  // (migration 014 era). Absent on older rows. What schedule-change
+  // detection (lib/schedule.ts) compares day to day.
+  dep?: string | null
+  arr?: string | null
 }
+
+/**
+ * Where a pinned flight showed up when the pinned itinerary itself was not
+ * listed (price_checks.sightings, migration 014): the first leg anywhere in
+ * that day's results with that flight number, or from/to/dep/arr all null
+ * when the flight number appears nowhere — i.e. cancelled or renumbered.
+ */
+export interface FlightSighting {
+  flight: string
+  from: string | null
+  to: string | null
+  dep: string | null
+  arr: string | null
+}
+
+/** Migration 014: what happened to a check's cash lookup. Null on older rows. */
+export type CashStatus = 'ok' | 'not_listed' | 'error'
+
+/** alerts.details for a 'schedule_change' alert (migration 014). */
+export type ScheduleChangeDetails =
+  | {
+      kind: 'not_listed'
+      direction: 'outbound' | 'return'
+      summary: string
+      lines: string[]
+      sightings: FlightSighting[]
+      since: string
+    }
+  | {
+      kind: 'retimed'
+      summary: string
+      lines: string[]
+      changes: { flight: string; field: 'dep' | 'arr'; from: string; to: string; minutes: number }[]
+      /** The times now in force — the reference for the next comparison. */
+      times: FlightLeg[]
+    }
 
 export interface PriceCheck {
   id: string
@@ -102,6 +143,14 @@ export interface PriceCheck {
   // = a day from Google's price history, copied in when the watch was
   // created (cash only). See lib/price-check-row.ts googleHistoryRows.
   source?: 'check' | 'google_history'
+  // Migration 014: 'ok' (priced), 'not_listed' (search worked, no fare /
+  // pinned flights absent), 'error' (the search failed). Null before it.
+  cash_status?: CashStatus | null
+  // Migration 014, pinned watches whose flights weren't listed: where each
+  // pinned flight did appear that day (see FlightSighting).
+  sightings?: FlightSighting[] | null
+  // Migration 014: legs (with times) of a PINNED return, priced as a pair.
+  return_legs?: FlightLeg[] | null
 }
 
 /**
@@ -113,7 +162,7 @@ export interface Alert {
   watch_id: string
   user_id: string
   triggered_at: string
-  alert_type: 'drop_10pct' | 'new_low' | 'cumulative_drop'
+  alert_type: AlertType
   cash_price: number | null
   miles_price: number | null
   prev_cash_price: number | null
@@ -122,7 +171,12 @@ export interface Alert {
   /** What the alert was measured against — null on rows before migration 009. */
   baseline_cash_price?: number | null
   baseline_miles_price?: number | null
+  /** Migration 014: what changed, on a 'schedule_change' alert. */
+  details?: ScheduleChangeDetails | null
 }
+
+/** 'schedule_change' (migration 014): a pinned flight was cancelled, broke its connection or moved. */
+export type AlertType = 'drop_10pct' | 'new_low' | 'cumulative_drop' | 'schedule_change'
 
 /**
  * A watch with its itinerary flattened in and its recent prices attached —
